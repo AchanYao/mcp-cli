@@ -171,7 +171,7 @@ export const DEFAULT_TIMEOUT_MS = DEFAULT_TIMEOUT_SECONDS * 1000;
 export const DEFAULT_CONCURRENCY = 5;
 export const DEFAULT_MAX_RETRIES = 3;
 export const DEFAULT_RETRY_DELAY_MS = 1000; // 1 second base delay
-export const DEFAULT_DAEMON_TIMEOUT_SECONDS = 60; // 60 seconds idle timeout
+export const DEFAULT_DAEMON_TIMEOUT_SECONDS = 600; // 10 minutes idle timeout
 
 /**
  * Debug logging utility - only logs when MCP_DEBUG is set
@@ -256,7 +256,7 @@ export function isDaemonEnabled(): boolean {
 
 /**
  * Get daemon idle timeout in milliseconds
- * @env MCP_DAEMON_TIMEOUT - timeout in seconds (default: 60)
+ * @env MCP_DAEMON_TIMEOUT - timeout in seconds (default: 600 = 10 minutes)
  */
 export function getDaemonTimeoutMs(): number {
   const envTimeout = process.env.MCP_DAEMON_TIMEOUT;
@@ -315,11 +315,30 @@ export function getPidPath(serverName: string): string {
  * Returns consistent hash for identical configs
  */
 export function getConfigHash(config: ServerConfig): string {
-  const str = JSON.stringify(config, Object.keys(config).sort());
+  const str = stableStringify(config);
   // Simple hash using Bun's native hashing
   const hasher = new Bun.CryptoHasher('sha256');
   hasher.update(str);
   return hasher.digest('hex').slice(0, 16); // First 16 chars is enough
+}
+
+/**
+ * Deterministic JSON serialization that includes nested fields (env, headers, args).
+ * JSON.stringify's replacer array would drop nested keys and miss config changes.
+ */
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const entries = Object.keys(obj)
+    .filter((key) => obj[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`);
+  return `{${entries.join(',')}}`;
 }
 
 /**

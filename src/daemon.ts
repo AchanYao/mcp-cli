@@ -15,6 +15,7 @@ import {
 import { dirname } from 'node:path';
 import {
   type ConnectedClient,
+  type ToolInfo,
   callTool,
   connectToServer,
   listTools,
@@ -164,6 +165,21 @@ export async function runDaemon(
   let mcpClient: ConnectedClient | null = null;
   let server: ReturnType<typeof Bun.listen> | null = null;
   const activeConnections = new Set<unknown>();
+  const socketState = new Map<
+    object,
+    { buffer: string; queue: Promise<void> }
+  >();
+  let cachedToolsPromise: Promise<ToolInfo[]> | null = null;
+
+  const getCachedTools = (client: ConnectedClient) => {
+    if (!cachedToolsPromise) {
+      cachedToolsPromise = listTools(client.client).catch((error) => {
+        cachedToolsPromise = null;
+        throw error;
+      });
+    }
+    return cachedToolsPromise;
+  };
 
   // Cleanup function
   const cleanup = async () => {
@@ -183,6 +199,8 @@ export async function runDaemon(
       }
     }
     activeConnections.clear();
+    socketState.clear();
+    cachedToolsPromise = null;
 
     // Close MCP connection
     if (mcpClient) {
@@ -243,9 +261,6 @@ export async function runDaemon(
   // Remove stale socket if exists
   removeSocketFile(serverName);
 
-  // Write PID file
-  writePidFile(serverName, configHash);
-
   // Connect to MCP server
   try {
     debug(`[daemon:${serverName}] Connecting to MCP server...`);
@@ -261,12 +276,12 @@ export async function runDaemon(
   }
 
   // Handle incoming request
-  const handleRequest = async (data: Buffer): Promise<DaemonResponse> => {
+  const handleRequest = async (data: string): Promise<DaemonResponse> => {
     resetIdleTimer();
 
     let request: DaemonRequest;
     try {
-      request = JSON.parse(data.toString());
+      request = JSON.parse(data);
     } catch {
       return {
         id: 'unknown',
@@ -291,7 +306,7 @@ export async function runDaemon(
           return { id: request.id, success: true, data: 'pong' };
 
         case 'listTools': {
-          const tools = await listTools(mcpClient.client);
+          const tools = await getCachedTools(mcpClient);
           return { id: request.id, success: true, data: tools };
         }
 
@@ -351,22 +366,73 @@ export async function runDaemon(
       socket: {
         open(socket) {
           activeConnections.add(socket);
+          socketState.set(socket, { buffer: '', queue: Promise.resolve() });
           debug(`[daemon:${serverName}] Client connected`);
         },
-        async data(socket, data) {
-          const response = await handleRequest(data);
-          socket.write(`${JSON.stringify(response)}\n`);
+        data(socket, data) {
+          let state = socketState.get(socket);
+          if (!state) {
+            state = { buffer: '', queue: Promise.resolve() };
+            socketState.set(socket, state);
+          }
+          state.buffer += data.toString();
+
+          // Requests are newline-delimited. Legacy clients send a bare JSON
+          // object without a trailing newline, so accept a complete JSON
+          // payload once it parses.
+          const lines: string[] = [];
+          while (true) {
+            const newline = state.buffer.indexOf('\n');
+            if (newline !== -1) {
+              const line = state.buffer.slice(0, newline).trim();
+              state.buffer = state.buffer.slice(newline + 1);
+              if (line) lines.push(line);
+              continue;
+            }
+            const trimmed = state.buffer.trim();
+            if (trimmed) {
+              try {
+                JSON.parse(trimmed);
+                lines.push(trimmed);
+                state.buffer = '';
+              } catch {
+                // Incomplete payload; wait for more data.
+              }
+            }
+            break;
+          }
+
+          for (const line of lines) {
+            state.queue = state.queue
+              .then(async () => {
+                const response = await handleRequest(line);
+                try {
+                  socket.write(`${JSON.stringify(response)}\n`);
+                } catch {
+                  // Client disconnected
+                }
+              })
+              .catch(() => {
+                // Keep the queue alive for subsequent requests
+              });
+          }
         },
         close(socket) {
           activeConnections.delete(socket);
+          socketState.delete(socket);
           debug(`[daemon:${serverName}] Client disconnected`);
         },
         error(socket, error) {
           debug(`[daemon:${serverName}] Socket error: ${error.message}`);
           activeConnections.delete(socket);
+          socketState.delete(socket);
         },
       },
     });
+
+    // Write PID file only once the socket is listening, so concurrent CLI
+    // processes never see a live PID without a usable socket.
+    writePidFile(serverName, configHash);
 
     debug(`[daemon:${serverName}] Listening on ${socketPath}`);
 
@@ -390,7 +456,7 @@ export async function runDaemon(
 // ============================================================================
 
 // Check if running as daemon process
-if (process.argv[2] === '--daemon') {
+if (import.meta.main && process.argv[2] === '--daemon') {
   const serverName = process.argv[3];
   const configJson = process.argv[4];
 

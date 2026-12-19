@@ -15,8 +15,10 @@ import { callCommand } from './commands/call.js';
 import { grepCommand } from './commands/grep.js';
 import { infoCommand } from './commands/info.js';
 import { listCommand } from './commands/list.js';
+import { runDaemon } from './daemon.js';
 import { homedir } from 'node:os';
 import {
+  type ServerConfig,
   DEFAULT_CONCURRENCY,
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_DELAY_MS,
@@ -399,7 +401,7 @@ Examples:
 
 Environment Variables:
   MCP_NO_DAEMON=1        Disable connection caching (force fresh connections)
-  MCP_DAEMON_TIMEOUT=N   Set daemon idle timeout in seconds (default: 60)
+  MCP_DAEMON_TIMEOUT=N   Set daemon idle timeout in seconds (default: 600)
   MCP_DAEMON_REQUEST_TIMEOUT=N  Set daemon request timeout in seconds (default: MCP_TIMEOUT or 1800)
 
 Config File:
@@ -469,22 +471,46 @@ async function main(): Promise<void> {
   }
 }
 
-// Handle graceful shutdown on SIGINT/SIGTERM
-process.on('SIGINT', () => {
-  process.exit(130); // 128 + SIGINT(2)
-});
-process.on('SIGTERM', () => {
-  process.exit(143); // 128 + SIGTERM(15)
-});
+// Compiled binaries cannot spawn daemon.ts separately; run the daemon in-process.
+if (process.argv[2] === '--daemon') {
+  const serverName = process.argv[3];
+  const configJson = process.argv[4];
 
-// Run
-main()
-  .then(() => {
-    // Use setImmediate to let stdout flush before exiting
-    setImmediate(() => process.exit(0));
-  })
-  .catch((error) => {
-    // Error message already formatted by command handlers
-    console.error(error.message);
-    setImmediate(() => process.exit(ErrorCode.CLIENT_ERROR));
+  if (!serverName || !configJson) {
+    console.error('Usage: mcp-cli --daemon <serverName> <configJson>');
+    process.exit(1);
+  }
+
+  let daemonConfig: ServerConfig;
+  try {
+    daemonConfig = JSON.parse(configJson);
+  } catch {
+    console.error('Invalid config JSON');
+    process.exit(1);
+  }
+
+  runDaemon(serverName, daemonConfig).catch((error) => {
+    console.error('Daemon failed:', error);
+    process.exit(1);
   });
+} else {
+  // Handle graceful shutdown on SIGINT/SIGTERM
+  process.on('SIGINT', () => {
+    process.exit(130); // 128 + SIGINT(2)
+  });
+  process.on('SIGTERM', () => {
+    process.exit(143); // 128 + SIGTERM(15)
+  });
+
+  // Run
+  main()
+    .then(() => {
+      // Use setImmediate to let stdout flush before exiting
+      setImmediate(() => process.exit(0));
+    })
+    .catch((error) => {
+      // Error message already formatted by command handlers
+      console.error(error.message);
+      setImmediate(() => process.exit(ErrorCode.CLIENT_ERROR));
+    });
+}
