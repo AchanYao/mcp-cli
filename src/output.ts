@@ -98,6 +98,19 @@ export function formatSearchResults(
 }
 
 /**
+ * Hide credentials and query strings when displaying an HTTP server URL.
+ */
+export function redactUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const path = url.pathname === '/' ? '' : url.pathname;
+    return `${url.protocol}//${url.host}${path}`;
+  } catch {
+    return raw.replace(/[?#].*$/, '').replace(/\/\/[^/@]+@/, '//');
+  }
+}
+
+/**
  * Format server details
  */
 export function formatServerDetails(
@@ -115,7 +128,7 @@ export function formatServerDetails(
 
   if (isHttpServer(config)) {
     lines.push(`${color('Transport:', colors.bold)} HTTP`);
-    lines.push(`${color('URL:', colors.bold)} ${config.url}`);
+    lines.push(`${color('URL:', colors.bold)} ${redactUrl(config.url)}`);
   } else {
     lines.push(`${color('Transport:', colors.bold)} stdio`);
     lines.push(

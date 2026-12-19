@@ -11,6 +11,7 @@
  *   mcp-cli call <server> <tool> {}  Call tool with JSON args
  */
 
+import { homedir } from 'node:os';
 import { callCommand } from './commands/call.js';
 import { grepCommand } from './commands/grep.js';
 import { infoCommand } from './commands/info.js';
@@ -20,9 +21,11 @@ import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_DELAY_MS,
   DEFAULT_TIMEOUT_SECONDS,
+  type ServerConfig,
   listServerNames,
   loadConfig,
 } from './config.js';
+import { runDaemon } from './daemon.js';
 import {
   ErrorCode,
   ambiguousCommandError,
@@ -114,6 +117,7 @@ function parseArgs(args: string[]): ParsedArgs {
   };
 
   const positional: string[] = [];
+  let jsonOption: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -140,6 +144,17 @@ function parseArgs(args: string[]): ParsedArgs {
         if (!result.configPath) {
           console.error(
             formatCliError(missingArgumentError('-c/--config', 'path')),
+          );
+          process.exit(ErrorCode.CLIENT_ERROR);
+        }
+        break;
+
+      case '-j':
+      case '--json':
+        jsonOption = args[++i];
+        if (jsonOption === undefined) {
+          console.error(
+            formatCliError(missingArgumentError('-j/--json', 'json')),
           );
           process.exit(ErrorCode.CLIENT_ERROR);
         }
@@ -180,8 +195,8 @@ function parseArgs(args: string[]): ParsedArgs {
         result.configPath,
         process.env.MCP_CONFIG_PATH,
         './mcp_servers.json',
-        `${process.env.HOME}/.mcp_servers.json`,
-        `${process.env.HOME}/.config/mcp/mcp_servers.json`,
+        `${homedir()}/.mcp_servers.json`,
+        `${homedir()}/.config/mcp/mcp_servers.json`,
       ].filter(Boolean) as string[];
 
       const fs = require('node:fs');
@@ -276,7 +291,9 @@ function parseArgs(args: string[]): ParsedArgs {
 
     // Collect remaining args as JSON (support '-' for stdin)
     const jsonArgs = remaining.slice(argsStartIndex);
-    if (jsonArgs.length > 0) {
+    if (jsonOption !== undefined) {
+      result.args = jsonOption;
+    } else if (jsonArgs.length > 0) {
       const argsValue = jsonArgs.join(' ');
       result.args = argsValue === '-' ? undefined : argsValue;
     }
@@ -367,6 +384,7 @@ Options:
   -v, --version            Show version number
   -d, --with-descriptions  Include tool descriptions
   -c, --config <path>      Path to mcp_servers.json config file
+  -j, --json <json>        JSON arguments for call (or use @file / stdin)
 
 Output:
   mcp-cli/info/grep        Human-readable text to stdout
@@ -380,11 +398,14 @@ Examples:
   mcp-cli info filesystem                        # Show server tools
   mcp-cli info filesystem read_file              # Show tool schema
   mcp-cli call filesystem read_file '{}'         # Call tool
+  mcp-cli call filesystem read_file -j '{}'      # Call tool with -j/--json
+  mcp-cli call filesystem read_file @args.json   # Read JSON arguments from file
   cat input.json | mcp-cli call server tool      # Read from stdin (no '-' needed)
 
 Environment Variables:
   MCP_NO_DAEMON=1        Disable connection caching (force fresh connections)
-  MCP_DAEMON_TIMEOUT=N   Set daemon idle timeout in seconds (default: 60)
+  MCP_DAEMON_TIMEOUT=N   Set daemon idle timeout in seconds (default: 600)
+  MCP_DAEMON_REQUEST_TIMEOUT=N  Set daemon request timeout in seconds (default: MCP_TIMEOUT or 1800)
 
 Config File:
   The CLI looks for mcp_servers.json in:
@@ -453,22 +474,46 @@ async function main(): Promise<void> {
   }
 }
 
-// Handle graceful shutdown on SIGINT/SIGTERM
-process.on('SIGINT', () => {
-  process.exit(130); // 128 + SIGINT(2)
-});
-process.on('SIGTERM', () => {
-  process.exit(143); // 128 + SIGTERM(15)
-});
+// Compiled binaries cannot spawn daemon.ts separately; run the daemon in-process.
+if (process.argv[2] === '--daemon') {
+  const serverName = process.argv[3];
+  const configJson = process.argv[4];
 
-// Run
-main()
-  .then(() => {
-    // Use setImmediate to let stdout flush before exiting
-    setImmediate(() => process.exit(0));
-  })
-  .catch((error) => {
-    // Error message already formatted by command handlers
-    console.error(error.message);
-    setImmediate(() => process.exit(ErrorCode.CLIENT_ERROR));
+  if (!serverName || !configJson) {
+    console.error('Usage: mcp-cli --daemon <serverName> <configJson>');
+    process.exit(1);
+  }
+
+  let daemonConfig: ServerConfig;
+  try {
+    daemonConfig = JSON.parse(configJson);
+  } catch {
+    console.error('Invalid config JSON');
+    process.exit(1);
+  }
+
+  runDaemon(serverName, daemonConfig).catch((error) => {
+    console.error('Daemon failed:', error);
+    process.exit(1);
   });
+} else {
+  // Handle graceful shutdown on SIGINT/SIGTERM
+  process.on('SIGINT', () => {
+    process.exit(130); // 128 + SIGINT(2)
+  });
+  process.on('SIGTERM', () => {
+    process.exit(143); // 128 + SIGTERM(15)
+  });
+
+  // Run
+  main()
+    .then(() => {
+      // Use setImmediate to let stdout flush before exiting
+      setImmediate(() => process.exit(0));
+    })
+    .catch((error) => {
+      // Error message already formatted by command handlers
+      console.error(error.message);
+      setImmediate(() => process.exit(ErrorCode.CLIENT_ERROR));
+    });
+}

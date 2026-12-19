@@ -126,14 +126,14 @@ describe('CLI Integration Tests', () => {
       expect(result.exitCode).toBe(0);
       // Should find file-related tools (space-separated format: server tool)
       expect(result.stdout).toContain('read_file ');
-    });
+    }, 15000);
 
     test('searches with descriptions', async () => {
       const result = await runCli(['grep', '*directory*', '-d']);
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('filesystem');
-    });
+    }, 15000);
 
 
     test('shows message for no matches', async () => {
@@ -142,7 +142,7 @@ describe('CLI Integration Tests', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('No tools found');
       expect(result.stdout).toContain('Tip:');
-    });
+    }, 15000);
   });
 
   describe('info command (server)', () => {
@@ -370,6 +370,6 @@ describe('HTTP Transport Integration Tests', () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('deepwiki');
-    });
+    }, 15000);
   });
 });

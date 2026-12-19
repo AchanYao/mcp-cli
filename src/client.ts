@@ -377,6 +377,8 @@ export async function callTool(
 // Unified Connection Interface (Daemon + Direct)
 // ============================================================================
 
+let orphanCleanup: Promise<void> | null = null;
+
 /**
  * Get a unified connection to an MCP server
  *
@@ -391,8 +393,11 @@ export async function getConnection(
   serverName: string,
   config: ServerConfig,
 ): Promise<McpConnection> {
-  // Clean up any orphaned daemons on first call
-  await cleanupOrphanedDaemons();
+  // Clean up any orphaned daemons on first call in this process
+  if (!orphanCleanup) {
+    orphanCleanup = cleanupOrphanedDaemons();
+  }
+  await orphanCleanup;
 
   // Try daemon connection if enabled
   if (isDaemonEnabled()) {

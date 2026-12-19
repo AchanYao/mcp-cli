@@ -127,6 +127,7 @@ describe('CLI Error Handling Tests', () => {
       const result = await runCli(['info', '--server', 'fs']);
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toContain('UNKNOWN_OPTION');
+      expect(result.stderr).not.toContain('-r/--raw');
     });
 
     // Case 13: mcp-cli call server tool --args '{}'
@@ -149,6 +150,12 @@ describe('CLI Error Handling Tests', () => {
       expect(result.exitCode).toBe(1);
       expect(result.stderr).toContain('MISSING_ARGUMENT');
     });
+
+    test('errors on "-j" without json', async () => {
+      const result = await runCli(['call', 'server', 'tool', '-j']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('MISSING_ARGUMENT');
+    });
   });
 
   describe('Valid commands still work', () => {
@@ -162,12 +169,18 @@ describe('CLI Error Handling Tests', () => {
     test('grep command works', async () => {
       const result = await runCli(['grep', '*']);
       expect(result.stderr).not.toContain('UNKNOWN_SUBCOMMAND');
-    });
+    }, 15000);
 
     test('call with slash format works', async () => {
       const result = await runCli(['call', 'server/tool', '{}']);
       // Will fail on server, but should not error on parsing
       expect(result.stderr).not.toContain('AMBIGUOUS_COMMAND');
+    });
+
+    test('call accepts -j/--json arguments', async () => {
+      const result = await runCli(['call', 'server', 'tool', '-j', '{}']);
+      expect(result.stderr).not.toContain('UNKNOWN_OPTION');
+      expect(result.stderr).not.toContain('INVALID_JSON_ARGUMENTS');
     });
 
     test('slash format without subcommand errors (backward compat removed)', async () => {

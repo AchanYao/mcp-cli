@@ -15,6 +15,7 @@ import {
 import { dirname } from 'node:path';
 import {
   type ConnectedClient,
+  type ToolInfo,
   callTool,
   connectToServer,
   listTools,
@@ -148,9 +149,8 @@ export function removePidFile(serverName: string): void {
  */
 export function removeSocketFile(socketPath: string): void {
   try {
-    if (existsSync(socketPath)) {
-      unlinkSync(socketPath);
-    }
+    // On Windows existsSync() returns false for AF_UNIX socket files.
+    unlinkSync(socketPath);
   } catch {
     // Ignore errors during cleanup
   }
@@ -282,18 +282,45 @@ export function isMcpCliDaemonProcess(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   let args = '';
   try {
-    const result = Bun.spawnSync({
-      cmd: ['ps', '-p', String(pid), '-o', 'args='],
-      stdout: 'pipe',
-      stderr: 'ignore',
-    });
-    if (result.exitCode !== 0) return false;
-    args = result.stdout.toString();
+    if (process.platform === 'win32') {
+      // Git's ps on Windows does not support -o args=; query the command line
+      // through CIM. The pid is validated to be a positive integer.
+      const result = Bun.spawnSync({
+        cmd: [
+          'powershell.exe',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+        ],
+        stdout: 'pipe',
+        stderr: 'ignore',
+      });
+      if (result.exitCode !== 0) return false;
+      args = result.stdout.toString().trim();
+      if (!args) return false;
+    } else {
+      const result = Bun.spawnSync({
+        cmd: ['ps', '-p', String(pid), '-o', 'args='],
+        stdout: 'pipe',
+        stderr: 'ignore',
+      });
+      if (result.exitCode !== 0) return false;
+      args = result.stdout.toString();
+    }
   } catch {
     return false;
   }
+  if (!/(?:^|\s)--daemon(?:\s|$)/.test(args)) return false;
+  if (/(?:^|[\s/\\])daemon\.ts(?:\s|$)/.test(args)) return true;
+  // Compiled binaries run as `<execPath> --daemon <server> <config>`.
+  const command = process.platform === 'win32' ? args.toLowerCase() : args;
+  const execPath =
+    process.platform === 'win32'
+      ? process.execPath.toLowerCase()
+      : process.execPath;
   return (
-    /(?:^|[\s/\\])daemon\.ts(?:\s|$)/.test(args) && args.includes('--daemon')
+    command.startsWith(execPath) || command.startsWith(`"${execPath}`)
   );
 }
 
@@ -445,6 +472,17 @@ export async function runDaemon(
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let mcpClient: ConnectedClient | null = null;
   let ipc: { stop: () => void } | null = null;
+  let cachedToolsPromise: Promise<ToolInfo[]> | null = null;
+
+  const getCachedTools = (client: ConnectedClient): Promise<ToolInfo[]> => {
+    if (!cachedToolsPromise) {
+      cachedToolsPromise = listTools(client.client).catch((error) => {
+        cachedToolsPromise = null;
+        throw error;
+      });
+    }
+    return cachedToolsPromise;
+  };
 
   // Cleanup function
   const cleanup = async () => {
@@ -454,6 +492,8 @@ export async function runDaemon(
       clearTimeout(idleTimer);
       idleTimer = null;
     }
+
+    cachedToolsPromise = null;
 
     // Close MCP connection
     if (mcpClient) {
@@ -514,9 +554,6 @@ export async function runDaemon(
   // Never unlink another live daemon's socket.
   removeSocketFile(socketPath);
 
-  // Write PID file
-  writePidFile(serverName, configHash, socketPath);
-
   // Connect to MCP server
   try {
     debug(`[daemon:${serverName}] Connecting to MCP server...`);
@@ -562,7 +599,7 @@ export async function runDaemon(
           return { id: request.id, success: true, data: 'pong' };
 
         case 'listTools': {
-          const tools = await listTools(mcpClient.client);
+          const tools = await getCachedTools(mcpClient);
           return { id: request.id, success: true, data: tools };
         }
 
@@ -621,6 +658,10 @@ export async function runDaemon(
       label: serverName,
     });
 
+    // Publish the pid record only once the socket is listening, so a
+    // concurrent CLI never sees a live pid without a usable socket.
+    writePidFile(serverName, configHash, socketPath);
+
     debug(`[daemon:${serverName}] Listening on ${socketPath}`);
 
     // Start idle timer
@@ -643,7 +684,7 @@ export async function runDaemon(
 // ============================================================================
 
 // Check if running as daemon process
-if (process.argv[2] === '--daemon') {
+if (import.meta.main && process.argv[2] === '--daemon') {
   const serverName = process.argv[3];
   const configJson = process.argv[4];
 

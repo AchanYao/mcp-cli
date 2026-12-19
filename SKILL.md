@@ -91,6 +91,9 @@ mcp-cli call github get_file_contents '{"owner": "x", "repo": "y", "path": "z"}'
 |------|---------|
 | `-d` | Include descriptions |
 | `-c <path>` | Specify config file |
+| `-j, --json <json>` | JSON arguments for `call` |
+
+`call` also accepts `@<file>` to read JSON arguments from a file, or piped stdin when arguments are omitted (a lone `-` also means stdin).
 
 ## Common Errors
 

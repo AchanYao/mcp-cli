@@ -9,7 +9,7 @@ A lightweight, Bun-based CLI for interacting with [MCP (Model Context Protocol)]
 - 🔧 **Shell-Friendly** - JSON output for call, pipes with `jq`, chaining support
 - 🤖 **Agent-Optimized** - Designed for AI coding agents (Gemini CLI, Claude Code, etc.)
 - 🔌 **Universal** - Supports both stdio and HTTP MCP servers
-- ⚡ **Connection Pooling** - Lazy-spawn daemon keeps connections warm (60s idle timeout)
+- ⚡ **Connection Pooling** - Lazy-spawn daemon keeps connections warm (600s idle timeout)
 - � **Tool Filtering** - Allow/disable specific tools per server via config
 - 📋 **Server Instructions** - Display MCP server instructions in output
 - �💡 **Actionable Errors** - Structured error messages with available servers and recovery suggestions
@@ -82,6 +82,8 @@ mcp-cli [options] info <server> <tool>        Show tool schema
 mcp-cli [options] grep <pattern>              Search tools by glob pattern
 mcp-cli [options] call <server> <tool>        Call tool (reads JSON from stdin if no args)
 mcp-cli [options] call <server> <tool> <json> Call tool with JSON arguments
+mcp-cli [options] call <server> <tool> -j <json>   Call tool with -j/--json
+mcp-cli [options] call <server> <tool> @<file>     Read JSON arguments from file
 ```
 
 **Both formats work:** `info <server> <tool>` or `info <server>/<tool>`
@@ -97,6 +99,7 @@ mcp-cli [options] call <server> <tool> <json> Call tool with JSON arguments
 | `-v, --version` | Show version number |
 | `-d, --with-descriptions` | Include tool descriptions |
 | `-c, --config <path>` | Path to config file |
+| `-j, --json <json>` | JSON arguments for `call` |
 
 ### Output
 
@@ -359,7 +362,8 @@ The CLI searches for configuration in this order:
 | `MCP_RETRY_DELAY` | Base retry delay (milliseconds) | `1000` |
 | `MCP_STRICT_ENV` | Error on missing `${VAR}` in config | `true` |
 | `MCP_NO_DAEMON` | Disable connection caching (force fresh connections) | `false` |
-| `MCP_DAEMON_TIMEOUT` | Idle timeout for cached connections (seconds) | `60` |
+| `MCP_DAEMON_TIMEOUT` | Idle timeout for cached connections (seconds) | `600` |
+| `MCP_DAEMON_REQUEST_TIMEOUT` | Daemon request timeout (seconds) | `MCP_TIMEOUT` or `1800` |
 
 ## Using with AI Agents
 
@@ -455,13 +459,13 @@ By default, the CLI uses **lazy-spawn connection pooling** to avoid repeated MCP
 │ Fork background daemon  │      │ Connect to existing socket        │
 │ ├─ Connect to MCP server│      │ ├─ Send request via IPC           │
 │ ├─ Create Unix socket   │      │ ├─ Receive response               │
-│ └─ Start 60s idle timer │      │ └─ Daemon resets idle timer       │
+│ └─ Start 600s idle timer│      │ └─ Daemon resets idle timer       │
 └─────────────────────────┘      └───────────────────────────────────┘
          │                                    │
          └────────────────┬───────────────────┘
                           ▼
 ┌────────────────────────────────────────────────────────────────────┐
-│ On idle timeout (60s): Daemon self-terminates, cleans up files    │
+│ On idle timeout (600s): Daemon self-terminates, cleans up files   │
 └────────────────────────────────────────────────────────────────────┘
 ```
 

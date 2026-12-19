@@ -4,14 +4,25 @@
  * Handles spawning daemons, detecting stale connections, and forwarding requests.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  accessSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   type ServerConfig,
   debug,
   getConfigHash,
   getDaemonIpcDir,
+  getDaemonRequestTimeoutMs,
   getSocketDir,
+  getSpawnLockPath,
 } from './config.js';
 import {
   type DaemonRequest,
@@ -69,7 +80,7 @@ function generateRequestId(): string {
 export async function sendDaemonRequest(
   socketPath: string,
   request: DaemonRequest,
-  timeoutMs = 5000,
+  timeoutMs = getDaemonRequestTimeoutMs(),
 ): Promise<DaemonResponse> {
   const { promise, resolve, reject } = Promise.withResolvers<DaemonResponse>();
   const decoder = new FrameDecoder();
@@ -138,6 +149,87 @@ export async function sendDaemonRequest(
 }
 
 /**
+ * Check whether a Unix domain socket path exists.
+ * On Windows, existsSync() returns false for AF_UNIX socket files, while
+ * accessSync() succeeds.
+ */
+export function socketExists(path: string): boolean {
+  try {
+    accessSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cross-process lock preventing concurrent CLI invocations from spawning
+ * duplicate daemons for the same server.
+ */
+function tryAcquireSpawnLock(serverName: string): boolean {
+  const lockPath = getSpawnLockPath(serverName);
+  const content = JSON.stringify({ pid: process.pid, at: Date.now() });
+
+  try {
+    mkdirSync(getDaemonIpcDir(), { recursive: true, mode: 0o700 });
+    writeFileSync(lockPath, content, { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      return false;
+    }
+  }
+
+  let ownerPid: number | undefined;
+  try {
+    const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+      pid?: unknown;
+    };
+    if (typeof owner.pid === 'number') {
+      ownerPid = owner.pid;
+    }
+  } catch {
+    // Another process may have created the file but not written it yet.
+    // Treat a fresh unreadable lock as held; recover older ones.
+    try {
+      if (Date.now() - statSync(lockPath).mtimeMs < 1000) return false;
+    } catch {
+      return false;
+    }
+  }
+
+  if (ownerPid !== undefined && isProcessRunning(ownerPid)) {
+    return false;
+  }
+
+  try {
+    unlinkSync(lockPath);
+  } catch {
+    return false;
+  }
+
+  try {
+    writeFileSync(lockPath, content, { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function releaseSpawnLock(serverName: string): void {
+  const lockPath = getSpawnLockPath(serverName);
+  try {
+    const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
+      pid?: unknown;
+    };
+    if (owner.pid !== process.pid) return;
+    unlinkSync(lockPath);
+  } catch {
+    // Already released
+  }
+}
+
+/**
  * Check if daemon is running and has matching config
  */
 export function isDaemonValid(
@@ -192,7 +284,7 @@ export function isDaemonValid(
   }
 
   const socketPath = resolveDaemonSocketPath(serverName, pidInfo);
-  if (!existsSync(socketPath)) {
+  if (!socketExists(socketPath)) {
     debug(`[daemon-client] Socket missing for ${serverName}, cleaning up`);
     signalVerifiedDaemon(pidInfo.pid);
     if (readPidFile(serverName)?.pid === pidInfo.pid) {
@@ -222,73 +314,86 @@ async function spawnDaemon(
 ): Promise<boolean> {
   debug(`[daemon-client] Spawning daemon for ${serverName}`);
 
-  // Find the daemon script path
+  // In source mode, run daemon.ts with the current Bun executable.
+  // In compiled binaries, daemon.ts is bundled and index.ts handles --daemon.
   const daemonScript = join(import.meta.dir, 'daemon.ts');
+  const isSource = existsSync(daemonScript);
+  const cmd = isSource
+    ? [
+        process.execPath,
+        'run',
+        daemonScript,
+        '--daemon',
+        serverName,
+        JSON.stringify(config),
+      ]
+    : [process.execPath, '--daemon', serverName, JSON.stringify(config)];
 
-  const configJson = JSON.stringify(config);
-
-  // Spawn detached process
+  // Spawn detached process so it survives the CLI exiting (required on Windows)
   const proc = Bun.spawn({
-    cmd: ['bun', 'run', daemonScript, '--daemon', serverName, configJson],
+    cmd,
     stdout: 'pipe',
-    stderr: 'pipe',
+    stderr: 'ignore',
+    stdin: 'ignore',
+    detached: true,
     env: { ...process.env },
   });
 
   // Wait for daemon to signal readiness or fail
   return new Promise((resolve) => {
     let resolved = false;
-
     const reader = proc.stdout.getReader();
 
-    const checkReady = async () => {
-      try {
-        const { value, done } = await reader.read();
-        if (done) {
-          if (!resolved) {
-            resolved = true;
-            resolve(false);
-          }
-          return;
-        }
-
-        const text = new TextDecoder().decode(value);
-        if (text.includes('DAEMON_READY')) {
-          if (!resolved) {
-            resolved = true;
-            // Don't await the process, let it run detached
-            proc.unref();
-            resolve(true);
-          }
-        } else {
-          // Keep reading
-          checkReady();
-        }
-      } catch {
-        if (!resolved) {
-          resolved = true;
-          resolve(false);
+    const finish = (ok: boolean) => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      if (ok) {
+        // Let the daemon run detached
+        proc.unref();
+      } else {
+        try {
+          proc.kill();
+        } catch {
+          // Ignore
         }
       }
+      reader.cancel().catch(() => {
+        // Ignore
+      });
+      resolve(ok);
     };
 
-    checkReady();
-
-    // Timeout after 5 seconds (fast fallback to direct connection)
-    setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        debug(`[daemon-client] Daemon spawn timeout for ${serverName}`);
-        resolve(false);
-      }
+    const timer = setTimeout(() => {
+      if (resolved) return;
+      debug(`[daemon-client] Daemon spawn timeout for ${serverName}`);
+      finish(false);
     }, 5000);
+
+    (async () => {
+      const decoder = new TextDecoder();
+      let buffer = '';
+      try {
+        while (!resolved) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          if (buffer.includes('DAEMON_READY')) {
+            finish(true);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to failure
+      }
+      finish(false);
+    })();
 
     // Check for early exit
     proc.exited.then((code) => {
       if (!resolved && code !== 0) {
-        resolved = true;
         debug(`[daemon-client] Daemon exited with code ${code}`);
-        resolve(false);
+        finish(false);
       }
     });
   });
@@ -303,16 +408,40 @@ export async function getDaemonConnection(
   config: ServerConfig,
 ): Promise<DaemonConnection | null> {
   // Check if valid daemon exists
-  if (!isDaemonValid(serverName, config)) {
-    // Spawn new daemon
-    const spawned = await spawnDaemon(serverName, config);
-    if (!spawned) {
-      debug(`[daemon-client] Failed to spawn daemon for ${serverName}`);
+  let reused = isDaemonValid(serverName, config);
+  if (!reused) {
+    const deadline = Date.now() + 10_000;
+    let acquired = false;
+    while (Date.now() < deadline) {
+      if (tryAcquireSpawnLock(serverName)) {
+        acquired = true;
+        break;
+      }
+      // Another process may have finished spawning while we waited.
+      if (isDaemonValid(serverName, config)) {
+        reused = true;
+        break;
+      }
+      await Bun.sleep(25);
+    }
+    if (!acquired && !reused) {
+      debug(`[daemon-client] Timed out waiting for spawn lock for ${serverName}`);
       return null;
     }
-
-    // Wait a bit for socket to be ready
-    await new Promise((r) => setTimeout(r, 100));
+    if (acquired) {
+      try {
+        reused = isDaemonValid(serverName, config);
+        if (!reused) {
+          const spawned = await spawnDaemon(serverName, config);
+          if (!spawned) {
+            debug(`[daemon-client] Failed to spawn daemon for ${serverName}`);
+            return null;
+          }
+        }
+      } finally {
+        releaseSpawnLock(serverName);
+      }
+    }
   }
 
   const pidInfo = readPidFile(serverName);
@@ -321,27 +450,31 @@ export async function getDaemonConnection(
     : null;
 
   // Verify socket exists
-  if (!socketPath || !existsSync(socketPath)) {
+  if (!socketPath || !socketExists(socketPath)) {
     debug(`[daemon-client] Socket not found after spawn for ${serverName}`);
     return null;
   }
 
-  // Test connection with ping
-  try {
-    const pingResponse = await sendDaemonRequest(socketPath, {
-      id: generateRequestId(),
-      type: 'ping',
-    });
+  // A freshly spawned daemon has already signaled readiness on its socket.
+  // Only probe an existing daemon to detect a stale socket.
+  if (reused) {
+    try {
+      const pingResponse = await sendDaemonRequest(
+        socketPath,
+        { id: generateRequestId(), type: 'ping' },
+        5000,
+      );
 
-    if (!pingResponse.success) {
-      debug(`[daemon-client] Ping failed for ${serverName}`);
+      if (!pingResponse.success) {
+        debug(`[daemon-client] Ping failed for ${serverName}`);
+        return null;
+      }
+    } catch (error) {
+      debug(
+        `[daemon-client] Connection test failed for ${serverName}: ${(error as Error).message}`,
+      );
       return null;
     }
-  } catch (error) {
-    debug(
-      `[daemon-client] Connection test failed for ${serverName}: ${(error as Error).message}`,
-    );
-    return null;
   }
 
   debug(`[daemon-client] Connected to daemon for ${serverName}`);

@@ -1,17 +1,23 @@
 /**
  * A pre-framing daemon unlinks `{name}.sock` and `{name}.pid` after it exits.
  * This version does not signal that process: the pid may have been reused.
- * The test sends SIGTERM itself, and that handler can run after the
+ * The test stops the legacy process itself, and that handler can run after the
  * replacement is already listening.
  * The framed socket must still accept a request once the old process exits.
  * A pre-framing server named `{name}.ipc1` must not share that pid file:
  * stopping it must leave `{name}` discoverable through the pid file.
  *
- * IPC requests use the default 5s client timeout.
+ * IPC requests use the daemon request timeout (MCP_DAEMON_REQUEST_TIMEOUT / MCP_TIMEOUT).
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  existsSync,
+  mkdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import {
   type ServerConfig,
@@ -34,6 +40,15 @@ import {
 import { isDaemonValid, sendDaemonRequest } from '../../src/daemon-client';
 
 const config: ServerConfig = { command: 'true', args: ['replace-test'] };
+
+function pathExists(path: string): boolean {
+  try {
+    accessSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function unlink(path: string): void {
   try {
@@ -64,14 +79,15 @@ const sock = process.env.LEGACY_SOCK;
 const pid = process.env.LEGACY_PID;
 if (!sock || !pid) process.exit(2);
 // Delayed unlink has to run on this process's clock. A fake timer in the
-// parent cannot postpone another process's SIGTERM handler.
-process.on('SIGTERM', () => {
+// parent cannot postpone another process's exit handler.
+const stop = () => {
   setTimeout(() => {
     try { unlinkSync(sock); } catch {}
     try { unlinkSync(pid); } catch {}
     process.exit(0);
   }, 400);
-});
+};
+process.stdin.on('data', stop);
 console.log('ready');
 setInterval(() => {}, 1000000);
 `;
@@ -91,6 +107,7 @@ describe('daemon replacement', () => {
         LEGACY_PID: legacyPid,
       },
       stdout: 'pipe',
+      stdin: 'pipe',
       stderr: 'ignore',
     });
 
@@ -134,12 +151,12 @@ describe('daemon replacement', () => {
       expect(first.data).toBe(blob);
 
       expect(isProcessRunning(proc.pid)).toBe(true);
-      proc.kill();
+      proc.stdin?.write('stop\n');
       const code = await proc.exited;
       expect(code).toBe(0);
-      expect(existsSync(legacySock)).toBe(false);
+      expect(pathExists(legacySock)).toBe(false);
       expect(existsSync(legacyPid)).toBe(false);
-      expect(existsSync(framed)).toBe(true);
+      expect(pathExists(framed)).toBe(true);
       expect(existsSync(getPidPath(name))).toBe(true);
       const info = readPidFile(name);
       if (!info) throw new Error('framed pid file missing after legacy exit');
@@ -182,6 +199,7 @@ describe('daemon replacement', () => {
         LEGACY_PID: legacyPid,
       },
       stdout: 'pipe',
+      stdin: 'pipe',
       stderr: 'ignore',
     });
 
@@ -225,11 +243,11 @@ describe('daemon replacement', () => {
       expect(proc.exitCode).toBeNull();
       expect(readPidFile(name)?.pid).toBe(holder.pid);
 
-      proc.kill();
+      proc.stdin?.write('stop\n');
       const code = await proc.exited;
       expect(code).toBe(0);
       expect(existsSync(legacyPid)).toBe(false);
-      expect(existsSync(legacySock)).toBe(false);
+      expect(pathExists(legacySock)).toBe(false);
       expect(existsSync(getPidPath(name))).toBe(true);
       expect(isDaemonValid(name, config)).toBe(true);
 

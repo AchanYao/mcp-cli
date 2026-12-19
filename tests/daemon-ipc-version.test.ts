@@ -7,6 +7,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import {
+  accessSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -48,6 +49,15 @@ import {
 
 const config: ServerConfig = { command: 'true', args: ['ipc-version-test'] };
 
+function pathExists(path: string): boolean {
+  try {
+    accessSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function ensureSocketDir(): void {
   mkdirSync(getSocketDir(), { recursive: true, mode: 0o700 });
   mkdirSync(getDaemonIpcDir(), { recursive: true, mode: 0o700 });
@@ -66,14 +76,14 @@ async function bindThenKillSocket(socketPath: string): Promise<void> {
   const { value, done } = await reader.read();
   reader.releaseLock();
   const text = done || !value ? '' : new TextDecoder().decode(value);
-  if (!text.includes('ready') || !existsSync(socketPath)) {
+  if (!text.includes('ready') || !pathExists(socketPath)) {
     proc.kill('SIGKILL');
     await proc.exited;
     throw new Error(`listener did not bind ${socketPath}: ${text}`);
   }
   proc.kill('SIGKILL');
   await proc.exited;
-  if (!existsSync(socketPath)) {
+  if (!pathExists(socketPath)) {
     throw new Error(`socket inode was removed on stop: ${socketPath}`);
   }
 }
@@ -186,9 +196,9 @@ describe('daemon ipc version', () => {
       expect(isDaemonValid(name, config)).toBe(false);
       expect(isProcessRunning(proc.pid)).toBe(true);
       expect(proc.exitCode).toBeNull();
-      expect(existsSync(framedSock)).toBe(true);
+      expect(pathExists(framedSock)).toBe(true);
       expect(existsSync(legacyPid)).toBe(true);
-      expect(existsSync(legacySock)).toBe(true);
+      expect(pathExists(legacySock)).toBe(true);
     } finally {
       proc.kill();
       listener?.stop(true);
@@ -226,8 +236,8 @@ describe('daemon ipc version', () => {
 
       expect(isDaemonValid(name, config)).toBe(false);
       expect(existsSync(legacyPid)).toBe(false);
-      expect(existsSync(legacySock)).toBe(false);
-      expect(existsSync(framedSock)).toBe(true);
+      expect(pathExists(legacySock)).toBe(false);
+      expect(pathExists(framedSock)).toBe(true);
       expect(existsSync(framedPid)).toBe(true);
     } finally {
       removeLegacyDaemonFiles(name);
@@ -261,7 +271,7 @@ describe('daemon ipc version', () => {
       expect(isMcpCliDaemonProcess(proc.pid)).toBe(false);
       expect(isProcessRunning(proc.pid)).toBe(true);
       expect(proc.exitCode).toBeNull();
-      expect(existsSync(socketPath)).toBe(true);
+      expect(pathExists(socketPath)).toBe(true);
       expect(existsSync(getPidPath(name))).toBe(true);
     } finally {
       proc.kill();
@@ -323,7 +333,7 @@ describe('daemon ipc version', () => {
       expect(isDaemonValid(name, config)).toBe(false);
       await marked.proc.exited;
       expect(isProcessRunning(marked.proc.pid)).toBe(false);
-      expect(existsSync(socketPath)).toBe(true);
+      expect(pathExists(socketPath)).toBe(true);
       expect(existsSync(getPidPath(name))).toBe(true);
     } finally {
       marked.cleanup();
@@ -355,8 +365,8 @@ describe('daemon ipc version', () => {
 
       releaseDaemonFiles(name, oldPid, oldSock);
 
-      expect(existsSync(oldSock)).toBe(false);
-      expect(existsSync(newSock)).toBe(true);
+      expect(pathExists(oldSock)).toBe(false);
+      expect(pathExists(newSock)).toBe(true);
       expect(readPidFile(name)?.pid).toBe(process.pid);
       expect(readPidFile(name)?.socketPath).toBe(newSock);
     } finally {
@@ -475,11 +485,11 @@ describe('daemon ipc version', () => {
       releaseStalePidFile(getPidPath(`${name}-live`));
 
       expect(existsSync(getPidPath(name))).toBe(false);
-      expect(existsSync(staleSocket)).toBe(false);
+      expect(pathExists(staleSocket)).toBe(false);
       expect(existsSync(getPidPath(`${name}-live`))).toBe(true);
       expect(isProcessRunning(live.pid)).toBe(true);
       expect(existsSync(getLegacyPidPath(legacyName))).toBe(true);
-      expect(existsSync(getLegacySocketPath(legacyName))).toBe(true);
+      expect(pathExists(getLegacySocketPath(legacyName))).toBe(true);
     } finally {
       stale.kill();
       live.kill();
@@ -565,15 +575,15 @@ describe('daemon ipc version', () => {
 
       await cleanupOrphanedDaemons();
 
-      expect(existsSync(deadSocket)).toBe(false);
-      expect(existsSync(legacyDead)).toBe(false);
-      expect(existsSync(liveSocket)).toBe(true);
-      expect(existsSync(unownedSocket)).toBe(true);
-      expect(existsSync(heldSocket)).toBe(true);
+      expect(pathExists(deadSocket)).toBe(false);
+      expect(pathExists(legacyDead)).toBe(false);
+      expect(pathExists(liveSocket)).toBe(true);
+      expect(pathExists(unownedSocket)).toBe(true);
+      expect(pathExists(heldSocket)).toBe(true);
       expect(existsSync(getPidPath(heldName))).toBe(true);
-      expect(existsSync(legacyLive)).toBe(true);
+      expect(pathExists(legacyLive)).toBe(true);
       expect(existsSync(getLegacyPidPath(legacyName))).toBe(true);
-      expect(existsSync(nestedSocket)).toBe(true);
+      expect(pathExists(nestedSocket)).toBe(true);
       expect(isProcessRunning(holder.pid)).toBe(true);
       expect(holder.exitCode).toBeNull();
 
