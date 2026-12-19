@@ -115,9 +115,7 @@ export function removePidFile(serverName: string): void {
 export function removeSocketFile(serverName: string): void {
   const socketPath = getSocketPath(serverName);
   try {
-    if (existsSync(socketPath)) {
-      unlinkSync(socketPath);
-    }
+    unlinkSync(socketPath);
   } catch {
     // Ignore errors during cleanup
   }

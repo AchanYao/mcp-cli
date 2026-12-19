@@ -14,6 +14,7 @@ import {
   getTimeoutMs,
   safeClose,
 } from '../client.js';
+import { readFile } from 'node:fs/promises';
 import {
   type McpServersConfig,
   type ServerConfig,
@@ -54,7 +55,7 @@ function parseTarget(target: string): { server: string; tool: string } {
 /**
  * Parse JSON arguments from string or stdin
  */
-async function parseArgs(
+export async function parseArgs(
   argsString?: string,
 ): Promise<Record<string, unknown>> {
   let jsonString: string;
@@ -93,6 +94,27 @@ async function parseArgs(
 
   if (!jsonString) {
     return {};
+  }
+
+  if (jsonString.startsWith('@')) {
+    const filePath = jsonString.slice(1);
+    if (!filePath) {
+      throw new Error(
+        formatCliError(invalidJsonArgsError(jsonString, 'Missing file path after @')),
+      );
+    }
+    try {
+      jsonString = (await readFile(filePath, 'utf-8')).trim();
+    } catch (e) {
+      throw new Error(
+        formatCliError(
+          invalidJsonArgsError(
+            jsonString,
+            `Unable to read argument file: ${(e as Error).message}`,
+          ),
+        ),
+      );
+    }
   }
 
   try {

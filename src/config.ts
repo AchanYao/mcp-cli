@@ -3,7 +3,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   ErrorCode,
@@ -270,13 +270,29 @@ export function getDaemonTimeoutMs(): number {
 }
 
 /**
+ * Get daemon request timeout in milliseconds.
+ * Defaults to the same budget as direct tool calls (MCP_TIMEOUT, 30 minutes).
+ * @env MCP_DAEMON_REQUEST_TIMEOUT - timeout in seconds
+ */
+export function getDaemonRequestTimeoutMs(): number {
+  const envTimeout = process.env.MCP_DAEMON_REQUEST_TIMEOUT;
+  if (envTimeout) {
+    const seconds = Number.parseInt(envTimeout, 10);
+    if (!Number.isNaN(seconds) && seconds > 0) {
+      return seconds * 1000;
+    }
+  }
+  return getTimeoutMs();
+}
+
+/**
  * Get the socket directory for daemon connections
  * Uses platform-appropriate temp directory
  */
 export function getSocketDir(): string {
   const uid = process.getuid?.() ?? 'unknown';
-  // macOS uses /var/folders which is auto-cleaned, Linux uses /tmp
-  const base = process.platform === 'darwin' ? '/tmp' : '/tmp';
+  // Windows: use os.tmpdir(); macOS/Linux: use /tmp
+  const base = process.platform === 'win32' ? tmpdir() : '/tmp';
   return join(base, `mcp-cli-${uid}`);
 }
 

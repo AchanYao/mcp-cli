@@ -4,12 +4,13 @@
  * Handles spawning daemons, detecting stale connections, and forwarding requests.
  */
 
-import { existsSync } from 'node:fs';
+import { accessSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   type ServerConfig,
   debug,
   getConfigHash,
+  getDaemonRequestTimeoutMs,
   getSocketDir,
   getSocketPath,
 } from './config.js';
@@ -51,43 +52,79 @@ function generateRequestId(): string {
 /**
  * Send a request to the daemon and wait for response
  */
-async function sendRequest(
+export interface SendRequestOptions {
+  timeoutMs?: number;
+}
+
+export async function sendRequest(
   socketPath: string,
   request: DaemonRequest,
+  options: SendRequestOptions = {},
 ): Promise<DaemonResponse> {
   return new Promise((resolve, reject) => {
-    const socket = Bun.connect({
+    let buffer = '';
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeSocket: { end: () => void } | null = null;
+
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    timer = setTimeout(() => {
+      try {
+        activeSocket?.end();
+      } catch {
+        // Ignore close errors
+      }
+      finish(() => reject(new Error('Daemon request timeout')));
+    }, options.timeoutMs ?? getDaemonRequestTimeoutMs());
+
+    Bun.connect({
       unix: socketPath,
       socket: {
         open(socket) {
+          activeSocket = socket;
           socket.write(JSON.stringify(request));
         },
         data(socket, data) {
+          buffer += data.toString();
+          const newline = buffer.indexOf('\n');
+          if (newline === -1) return;
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
           try {
-            const response = JSON.parse(data.toString().trim());
-            socket.end();
-            resolve(response);
-          } catch (err) {
-            socket.end();
-            reject(new Error('Invalid response from daemon'));
+            const response = JSON.parse(line);
+            try {
+              socket.end();
+            } catch {
+              // Ignore close errors
+            }
+            finish(() => resolve(response));
+          } catch {
+            try {
+              socket.end();
+            } catch {
+              // Ignore close errors
+            }
+            finish(() => reject(new Error('Invalid response from daemon')));
           }
         },
-        error(socket, error) {
-          reject(error);
+        error(_socket, error) {
+          finish(() => reject(error));
         },
         close() {
           // Connection closed
         },
-        connectError(socket, error) {
-          reject(error);
+        connectError(_socket, error) {
+          finish(() => reject(error));
         },
       },
     });
 
-    // Timeout after 5 seconds (fast fallback to direct connection)
-    setTimeout(() => {
-      reject(new Error('Daemon request timeout'));
-    }, 5000);
   });
 }
 
@@ -240,7 +277,10 @@ export async function getDaemonConnection(
   }
 
   // Verify socket exists
-  if (!existsSync(socketPath)) {
+  // On Windows, existsSync returns false for socket files (EACCES); use lstatSync instead
+  // accessSync works where lstatSync/existsSync fail with EACCES on Windows socket files
+  const socketFound = (() => { try { accessSync(socketPath); return true; } catch { return false; } })();
+  if (!socketFound) {
     debug(`[daemon-client] Socket not found after spawn for ${serverName}`);
     return null;
   }

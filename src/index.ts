@@ -15,6 +15,7 @@ import { callCommand } from './commands/call.js';
 import { grepCommand } from './commands/grep.js';
 import { infoCommand } from './commands/info.js';
 import { listCommand } from './commands/list.js';
+import { homedir } from 'node:os';
 import {
   DEFAULT_CONCURRENCY,
   DEFAULT_MAX_RETRIES,
@@ -114,6 +115,7 @@ function parseArgs(args: string[]): ParsedArgs {
   };
 
   const positional: string[] = [];
+  let jsonOption: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -141,6 +143,15 @@ function parseArgs(args: string[]): ParsedArgs {
           console.error(
             formatCliError(missingArgumentError('-c/--config', 'path')),
           );
+          process.exit(ErrorCode.CLIENT_ERROR);
+        }
+        break;
+
+      case '-j':
+      case '--json':
+        jsonOption = args[++i];
+        if (jsonOption === undefined) {
+          console.error(formatCliError(missingArgumentError('-j/--json', 'json')));
           process.exit(ErrorCode.CLIENT_ERROR);
         }
         break;
@@ -180,8 +191,8 @@ function parseArgs(args: string[]): ParsedArgs {
         result.configPath,
         process.env.MCP_CONFIG_PATH,
         './mcp_servers.json',
-        `${process.env.HOME}/.mcp_servers.json`,
-        `${process.env.HOME}/.config/mcp/mcp_servers.json`,
+        `${homedir()}/.mcp_servers.json`,
+        `${homedir()}/.config/mcp/mcp_servers.json`,
       ].filter(Boolean) as string[];
 
       const fs = require('node:fs');
@@ -276,7 +287,9 @@ function parseArgs(args: string[]): ParsedArgs {
 
     // Collect remaining args as JSON (support '-' for stdin)
     const jsonArgs = remaining.slice(argsStartIndex);
-    if (jsonArgs.length > 0) {
+    if (jsonOption !== undefined) {
+      result.args = jsonOption;
+    } else if (jsonArgs.length > 0) {
       const argsValue = jsonArgs.join(' ');
       result.args = argsValue === '-' ? undefined : argsValue;
     }
@@ -380,11 +393,14 @@ Examples:
   mcp-cli info filesystem                        # Show server tools
   mcp-cli info filesystem read_file              # Show tool schema
   mcp-cli call filesystem read_file '{}'         # Call tool
+  mcp-cli call filesystem read_file -j '{}'      # Call tool with -j/--json
+  mcp-cli call filesystem read_file @args.json   # Read JSON arguments from file
   cat input.json | mcp-cli call server tool      # Read from stdin (no '-' needed)
 
 Environment Variables:
   MCP_NO_DAEMON=1        Disable connection caching (force fresh connections)
   MCP_DAEMON_TIMEOUT=N   Set daemon idle timeout in seconds (default: 60)
+  MCP_DAEMON_REQUEST_TIMEOUT=N  Set daemon request timeout in seconds (default: MCP_TIMEOUT or 1800)
 
 Config File:
   The CLI looks for mcp_servers.json in:
