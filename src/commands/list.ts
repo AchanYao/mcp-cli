@@ -16,8 +16,9 @@ import {
   listServerNames,
   loadConfig,
 } from '../config.js';
-import { ErrorCode } from '../errors.js';
+import { CliExitError, ErrorCode } from '../errors.js';
 import { formatServerList } from '../output.js';
+import { writeStderrLine, writeStdoutLine } from '../stdio.js';
 
 export interface ListOptions {
   withDescriptions: boolean;
@@ -100,14 +101,13 @@ export async function listCommand(options: ListOptions): Promise<void> {
   try {
     config = await loadConfig(options.configPath);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   const serverNames = listServerNames(config);
 
   if (serverNames.length === 0) {
-    console.error(
+    await writeStderrLine(
       'Warning: No servers configured. Add servers to mcp_servers.json',
     );
     return;
@@ -144,5 +144,7 @@ export async function listCommand(options: ListOptions): Promise<void> {
   }));
 
   // Human-readable output
-  console.log(formatServerList(displayServers, options.withDescriptions));
+  await writeStdoutLine(
+    formatServerList(displayServers, options.withDescriptions),
+  );
 }

@@ -25,6 +25,7 @@ import {
   cleanupOrphanedDaemons,
   getDaemonConnection,
 } from './daemon-client.js';
+import { writeStderr } from './stdio.js';
 import { VERSION } from './version.js';
 
 // Re-export config utilities for convenience
@@ -251,7 +252,7 @@ export async function connectToServer(
           const text = chunk.toString();
           stderrChunks.push(text);
           // Always stream stderr immediately so users can see auth prompts
-          process.stderr.write(`[${serverName}] ${text}`);
+          void writeStderr(`[${serverName}] ${text}`).catch(() => {});
         });
       }
     }
@@ -273,7 +274,7 @@ export async function connectToServer(
       const stderrStream = (transport as StdioClientTransport).stderr;
       if (stderrStream) {
         stderrStream.on('data', (chunk: Buffer) => {
-          process.stderr.write(chunk);
+          void writeStderr(chunk).catch(() => {});
         });
       }
     }

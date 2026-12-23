@@ -18,6 +18,19 @@ export enum ErrorCode {
 }
 
 /**
+ * Error signaling that the CLI should flush stderr and exit with a specific code.
+ */
+export class CliExitError extends Error {
+  readonly exitCode: number;
+
+  constructor(message: string, exitCode: number) {
+    super(message);
+    this.name = 'CliExitError';
+    this.exitCode = exitCode;
+  }
+}
+
+/**
  * Structured error for CLI output
  */
 export interface CliError {

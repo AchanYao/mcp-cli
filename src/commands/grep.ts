@@ -16,8 +16,9 @@ import {
   listServerNames,
   loadConfig,
 } from '../config.js';
-import { ErrorCode } from '../errors.js';
+import { CliExitError, ErrorCode } from '../errors.js';
 import { formatSearchResults } from '../output.js';
+import { writeStderrLine, writeStdoutLine } from '../stdio.js';
 
 export interface GrepOptions {
   pattern: string;
@@ -155,15 +156,14 @@ export async function grepCommand(options: GrepOptions): Promise<void> {
   try {
     config = await loadConfig(options.configPath);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   const pattern = globToRegex(options.pattern);
   const serverNames = listServerNames(config);
 
   if (serverNames.length === 0) {
-    console.error(
+    await writeStderrLine(
       'Warning: No servers configured. Add servers to mcp_servers.json',
     );
     return;
@@ -194,19 +194,25 @@ export async function grepCommand(options: GrepOptions): Promise<void> {
 
   // Show failed servers warning
   if (failedServers.length > 0) {
-    console.error(
+    await writeStderrLine(
       `Warning: ${failedServers.length} server(s) failed to connect: ${failedServers.join(', ')}`,
     );
   }
 
   if (allResults.length === 0) {
-    console.log(`No tools found matching "${options.pattern}"`);
-    console.log('  Tip: Pattern matches tool names only (not server names)');
-    console.log(`  Tip: Use '*' for wildcards, e.g. '*file*' or 'read_*'`);
-    console.log(`  Tip: Run 'mcp-cli' to list all available tools`);
+    await writeStdoutLine(
+      [
+        `No tools found matching "${options.pattern}"`,
+        '  Tip: Pattern matches tool names only (not server names)',
+        `  Tip: Use '*' for wildcards, e.g. '*file*' or 'read_*'`,
+        `  Tip: Run 'mcp-cli' to list all available tools`,
+      ].join('\n'),
+    );
     return;
   }
 
   // Human-readable output
-  console.log(formatSearchResults(allResults, options.withDescriptions));
+  await writeStdoutLine(
+    formatSearchResults(allResults, options.withDescriptions),
+  );
 }

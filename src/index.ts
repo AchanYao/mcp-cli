@@ -27,6 +27,7 @@ import {
 } from './config.js';
 import { runDaemon } from './daemon.js';
 import {
+  CliExitError,
   ErrorCode,
   ambiguousCommandError,
   formatCliError,
@@ -35,6 +36,12 @@ import {
   unknownOptionError,
   unknownSubcommandError,
 } from './errors.js';
+import {
+  flushPendingWrites,
+  installBrokenPipeHandlers,
+  writeStderrLine,
+  writeStdoutLine,
+} from './stdio.js';
 import { VERSION } from './version.js';
 
 interface ParsedArgs {
@@ -142,10 +149,10 @@ function parseArgs(args: string[]): ParsedArgs {
       case '--config':
         result.configPath = args[++i];
         if (!result.configPath) {
-          console.error(
+          throw new CliExitError(
             formatCliError(missingArgumentError('-c/--config', 'path')),
+            ErrorCode.CLIENT_ERROR,
           );
-          process.exit(ErrorCode.CLIENT_ERROR);
         }
         break;
 
@@ -153,18 +160,20 @@ function parseArgs(args: string[]): ParsedArgs {
       case '--json':
         jsonOption = args[++i];
         if (jsonOption === undefined) {
-          console.error(
+          throw new CliExitError(
             formatCliError(missingArgumentError('-j/--json', 'json')),
+            ErrorCode.CLIENT_ERROR,
           );
-          process.exit(ErrorCode.CLIENT_ERROR);
         }
         break;
 
       default:
         // Single '-' is allowed (stdin indicator), but other dash-prefixed args are options
         if (arg.startsWith('-') && arg !== '-') {
-          console.error(formatCliError(unknownOptionError(arg)));
-          process.exit(ErrorCode.CLIENT_ERROR);
+          throw new CliExitError(
+            formatCliError(unknownOptionError(arg)),
+            ErrorCode.CLIENT_ERROR,
+          );
         }
         positional.push(arg);
     }
@@ -218,14 +227,14 @@ function parseArgs(args: string[]): ParsedArgs {
           ? availableServers.join(', ')
           : '(none found)';
 
-      console.error(
-        'Error [MISSING_ARGUMENT]: Missing required argument for info: server',
+      throw new CliExitError(
+        [
+          'Error [MISSING_ARGUMENT]: Missing required argument for info: server',
+          `  Available servers: ${serverList}`,
+          `  Suggestion: Use 'mcp-cli info <server>' to see server details, or just 'mcp-cli' to list all`,
+        ].join('\n'),
+        ErrorCode.CLIENT_ERROR,
       );
-      console.error(`  Available servers: ${serverList}`);
-      console.error(
-        `  Suggestion: Use 'mcp-cli info <server>' to see server details, or just 'mcp-cli' to list all`,
-      );
-      process.exit(ErrorCode.CLIENT_ERROR);
     }
 
     result.server = server;
@@ -237,14 +246,16 @@ function parseArgs(args: string[]): ParsedArgs {
     result.command = 'grep';
     result.pattern = positional[1];
     if (!result.pattern) {
-      console.error(formatCliError(missingArgumentError('grep', 'pattern')));
-      process.exit(ErrorCode.CLIENT_ERROR);
+      throw new CliExitError(
+        formatCliError(missingArgumentError('grep', 'pattern')),
+        ErrorCode.CLIENT_ERROR,
+      );
     }
     if (positional.length > 2) {
-      console.error(
+      throw new CliExitError(
         formatCliError(tooManyArgumentsError('grep', positional.length - 1, 1)),
+        ErrorCode.CLIENT_ERROR,
       );
-      process.exit(ErrorCode.CLIENT_ERROR);
     }
     return result;
   }
@@ -254,10 +265,10 @@ function parseArgs(args: string[]): ParsedArgs {
     const remaining = positional.slice(1);
 
     if (remaining.length === 0) {
-      console.error(
+      throw new CliExitError(
         formatCliError(missingArgumentError('call', 'server and tool')),
+        ErrorCode.CLIENT_ERROR,
       );
-      process.exit(ErrorCode.CLIENT_ERROR);
     }
 
     // Parse server/tool from remaining args
@@ -267,13 +278,17 @@ function parseArgs(args: string[]): ParsedArgs {
     if (!tool) {
       // Check if it was slash format without tool
       if (remaining[0].includes('/') && !remaining[0].split('/')[1]) {
-        console.error(formatCliError(missingArgumentError('call', 'tool')));
-        process.exit(ErrorCode.CLIENT_ERROR);
+        throw new CliExitError(
+          formatCliError(missingArgumentError('call', 'tool')),
+          ErrorCode.CLIENT_ERROR,
+        );
       }
       // Space format with only server
       if (remaining.length < 2) {
-        console.error(formatCliError(missingArgumentError('call', 'tool')));
-        process.exit(ErrorCode.CLIENT_ERROR);
+        throw new CliExitError(
+          formatCliError(missingArgumentError('call', 'tool')),
+          ErrorCode.CLIENT_ERROR,
+        );
       }
     }
 
@@ -306,8 +321,10 @@ function parseArgs(args: string[]): ParsedArgs {
   // =========================================================================
 
   if (isPossibleSubcommand(firstArg)) {
-    console.error(formatCliError(unknownSubcommandError(firstArg)));
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError(
+      formatCliError(unknownSubcommandError(firstArg)),
+      ErrorCode.CLIENT_ERROR,
+    );
   }
 
   // =========================================================================
@@ -319,10 +336,10 @@ function parseArgs(args: string[]): ParsedArgs {
     const serverName = parts[0];
     const toolName = parts[1] || '';
     const hasArgs = positional.length > 1;
-    console.error(
+    throw new CliExitError(
       formatCliError(ambiguousCommandError(serverName, toolName, hasArgs)),
+      ErrorCode.CLIENT_ERROR,
     );
-    process.exit(ErrorCode.CLIENT_ERROR);
   }
 
   // =========================================================================
@@ -340,12 +357,12 @@ function parseArgs(args: string[]): ParsedArgs {
 
     if (!looksLikeJson && looksLikeToolName) {
       const hasArgs = positional.length > 2;
-      console.error(
+      throw new CliExitError(
         formatCliError(
           ambiguousCommandError(serverName, possibleTool, hasArgs),
         ),
+        ErrorCode.CLIENT_ERROR,
       );
-      process.exit(ErrorCode.CLIENT_ERROR);
     }
   }
 
@@ -361,8 +378,8 @@ function parseArgs(args: string[]): ParsedArgs {
 /**
  * Print help message
  */
-function printHelp(): void {
-  console.log(`
+async function printHelp(): Promise<void> {
+  await writeStdoutLine(`
 mcp-cli v${VERSION} - A lightweight CLI for MCP servers
 
 Usage:
@@ -433,11 +450,11 @@ async function main(): Promise<void> {
 
   switch (args.command) {
     case 'help':
-      printHelp();
+      await printHelp();
       break;
 
     case 'version':
-      console.log(`mcp-cli v${VERSION}`);
+      await writeStdoutLine(`mcp-cli v${VERSION}`);
       break;
 
     case 'list':
@@ -474,28 +491,46 @@ async function main(): Promise<void> {
   }
 }
 
+installBrokenPipeHandlers();
+
 // Compiled binaries cannot spawn daemon.ts separately; run the daemon in-process.
 if (process.argv[2] === '--daemon') {
   const serverName = process.argv[3];
   const configJson = process.argv[4];
 
   if (!serverName || !configJson) {
-    console.error('Usage: mcp-cli --daemon <serverName> <configJson>');
-    process.exit(1);
-  }
+    void writeStderrLine('Usage: mcp-cli --daemon <serverName> <configJson>')
+      .catch(() => {})
+      .finally(async () => {
+        await flushPendingWrites();
+        process.exit(1);
+      });
+  } else {
+    let daemonConfig: ServerConfig | undefined;
+    try {
+      const parsed: unknown = JSON.parse(configJson);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        daemonConfig = parsed as ServerConfig;
+      }
+    } catch {
+      // Handled below
+    }
 
-  let daemonConfig: ServerConfig;
-  try {
-    daemonConfig = JSON.parse(configJson);
-  } catch {
-    console.error('Invalid config JSON');
-    process.exit(1);
+    if (!daemonConfig) {
+      void writeStderrLine('Invalid config JSON')
+        .catch(() => {})
+        .finally(async () => {
+          await flushPendingWrites();
+          process.exit(1);
+        });
+    } else {
+      runDaemon(serverName, daemonConfig).catch(async (error) => {
+        await writeStderrLine(`Daemon failed: ${error}`).catch(() => {});
+        await flushPendingWrites();
+        process.exit(1);
+      });
+    }
   }
-
-  runDaemon(serverName, daemonConfig).catch((error) => {
-    console.error('Daemon failed:', error);
-    process.exit(1);
-  });
 } else {
   // Handle graceful shutdown on SIGINT/SIGTERM
   process.on('SIGINT', () => {
@@ -507,13 +542,18 @@ if (process.argv[2] === '--daemon') {
 
   // Run
   main()
-    .then(() => {
-      // Use setImmediate to let stdout flush before exiting
-      setImmediate(() => process.exit(0));
+    .then(async () => {
+      await flushPendingWrites();
+      process.exit(0);
     })
-    .catch((error) => {
-      // Error message already formatted by command handlers
-      console.error(error.message);
-      setImmediate(() => process.exit(ErrorCode.CLIENT_ERROR));
+    .catch(async (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      const exitCode =
+        error instanceof CliExitError ? error.exitCode : ErrorCode.CLIENT_ERROR;
+      if (message) {
+        await writeStderrLine(message).catch(() => {});
+      }
+      await flushPendingWrites();
+      process.exit(exitCode);
     });
 }

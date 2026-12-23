@@ -14,6 +14,7 @@ import {
   formatCliError,
   serverNotFoundError,
 } from './errors.js';
+import { writeStderrLine } from './stdio.js';
 
 /**
  * Base server configuration with tool filtering
@@ -178,7 +179,7 @@ export const DEFAULT_DAEMON_TIMEOUT_SECONDS = 600; // 10 minutes idle timeout
  */
 export function debug(message: string): void {
   if (process.env.MCP_DEBUG) {
-    console.error(`[mcp-cli] ${message}`);
+    void writeStderrLine(`[mcp-cli] ${message}`).catch(() => {});
   }
 }
 
@@ -445,7 +446,7 @@ function substituteEnvVars(value: string): string {
       );
     }
     // Non-strict mode: warn but continue
-    console.error(`[mcp-cli] Warning: ${message}`);
+    void writeStderrLine(`[mcp-cli] Warning: ${message}`).catch(() => {});
   }
 
   return result;
@@ -543,9 +544,9 @@ export async function loadConfig(
 
   // Warn if no servers are configured
   if (Object.keys(config.mcpServers).length === 0) {
-    console.error(
+    void writeStderrLine(
       '[mcp-cli] Warning: No servers configured in mcpServers. Add server configurations to use MCP tools.',
-    );
+    ).catch(() => {});
   }
 
   // Validate individual server configs

@@ -48,12 +48,54 @@ function handle(message: {
                 properties: { message: { type: 'string' } },
               },
             },
+            {
+              name: 'large_json',
+              description: 'Return a large JSON payload for pipe flush tests',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  count: { type: 'number' },
+                  chunkSize: { type: 'number' },
+                },
+              },
+            },
           ],
         },
       });
       return;
 
     case 'tools/call': {
+      const toolName = message.params?.name;
+      if (toolName === 'large_json') {
+        const args = (message.params?.arguments ?? {}) as {
+          count?: number;
+          chunkSize?: number;
+        };
+        const count = args.count ?? 400;
+        const chunkSize = args.chunkSize ?? 700;
+        const payload = JSON.stringify(
+          {
+            count,
+            chunkSize,
+            items: Array.from({ length: count }, (_, id) => ({
+              id,
+              data: 'x'.repeat(chunkSize),
+            })),
+            sentinel: 'END_OF_LARGE_JSON',
+          },
+          null,
+          2,
+        );
+        send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            content: [{ type: 'text', text: payload }],
+          },
+        });
+        return;
+      }
+
       const args = (message.params?.arguments ?? {}) as {
         message?: string;
       };

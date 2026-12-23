@@ -22,6 +22,7 @@ import {
   loadConfig,
 } from '../config.js';
 import {
+  CliExitError,
   ErrorCode,
   formatCliError,
   invalidJsonArgsError,
@@ -31,6 +32,7 @@ import {
   toolNotFoundError,
 } from '../errors.js';
 import { formatJson, formatToolResult } from '../output.js';
+import { writeStdoutLine } from '../stdio.js';
 
 export interface CallOptions {
   target: string; // "server/tool"
@@ -137,8 +139,7 @@ export async function callCommand(options: CallOptions): Promise<void> {
   try {
     config = await loadConfig(options.configPath);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   let serverName: string;
@@ -149,24 +150,21 @@ export async function callCommand(options: CallOptions): Promise<void> {
     serverName = parsed.server;
     toolName = parsed.tool;
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   let serverConfig: ServerConfig;
   try {
     serverConfig = getServerConfig(config, serverName);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   let args: Record<string, unknown>;
   try {
     args = await parseArgs(options.args);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   let connection: McpConnection;
@@ -174,20 +172,17 @@ export async function callCommand(options: CallOptions): Promise<void> {
   try {
     connection = await getConnection(serverName, serverConfig);
   } catch (error) {
-    console.error(
+    throw new CliExitError(
       formatCliError(
         serverConnectionError(serverName, (error as Error).message),
       ),
+      ErrorCode.NETWORK_ERROR,
     );
-    process.exit(ErrorCode.NETWORK_ERROR);
   }
 
+  let result: unknown;
   try {
-    const result = await connection.callTool(toolName, args);
-
-    // Extract text content from MCP response for CLI-friendly output
-    // Uses formatToolResult which extracts text from MCP content array
-    console.log(formatToolResult(result));
+    result = await connection.callTool(toolName, args);
   } catch (error) {
     // Try to get available tools for better error message
     let availableTools: string[] | undefined;
@@ -201,16 +196,20 @@ export async function callCommand(options: CallOptions): Promise<void> {
     const errMsg = (error as Error).message;
     // Check if it's a "tool not found" type error
     if (errMsg.includes('not found') || errMsg.includes('unknown tool')) {
-      console.error(
+      throw new CliExitError(
         formatCliError(toolNotFoundError(toolName, serverName, availableTools)),
-      );
-    } else {
-      console.error(
-        formatCliError(toolExecutionError(toolName, serverName, errMsg)),
+        ErrorCode.SERVER_ERROR,
       );
     }
-    process.exit(ErrorCode.SERVER_ERROR);
+    throw new CliExitError(
+      formatCliError(toolExecutionError(toolName, serverName, errMsg)),
+      ErrorCode.SERVER_ERROR,
+    );
   } finally {
     await safeClose(connection.close);
   }
+
+  // Extract text content from MCP response for CLI-friendly output
+  // Uses formatToolResult which extracts text from MCP content array
+  await writeStdoutLine(formatToolResult(result));
 }

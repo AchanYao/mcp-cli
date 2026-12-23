@@ -10,12 +10,14 @@ import {
   loadConfig,
 } from '../config.js';
 import {
+  CliExitError,
   ErrorCode,
   formatCliError,
   serverConnectionError,
   toolNotFoundError,
 } from '../errors.js';
 import { formatServerDetails, formatToolSchema } from '../output.js';
+import { writeStdoutLine } from '../stdio.js';
 
 export interface InfoOptions {
   target: string; // "server" or "server/tool"
@@ -43,8 +45,7 @@ export async function infoCommand(options: InfoOptions): Promise<void> {
   try {
     config = await loadConfig(options.configPath);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   const { server: serverName, tool: toolName } = parseTarget(options.target);
@@ -53,8 +54,7 @@ export async function infoCommand(options: InfoOptions): Promise<void> {
   try {
     serverConfig = getServerConfig(config, serverName);
   } catch (error) {
-    console.error((error as Error).message);
-    process.exit(ErrorCode.CLIENT_ERROR);
+    throw new CliExitError((error as Error).message, ErrorCode.CLIENT_ERROR);
   }
 
   let connection: McpConnection;
@@ -62,12 +62,12 @@ export async function infoCommand(options: InfoOptions): Promise<void> {
   try {
     connection = await getConnection(serverName, serverConfig);
   } catch (error) {
-    console.error(
+    throw new CliExitError(
       formatCliError(
         serverConnectionError(serverName, (error as Error).message),
       ),
+      ErrorCode.NETWORK_ERROR,
     );
-    process.exit(ErrorCode.NETWORK_ERROR);
   }
 
   try {
@@ -78,23 +78,23 @@ export async function infoCommand(options: InfoOptions): Promise<void> {
 
       if (!tool) {
         const availableTools = tools.map((t) => t.name);
-        console.error(
+        throw new CliExitError(
           formatCliError(
             toolNotFoundError(toolName, serverName, availableTools),
           ),
+          ErrorCode.CLIENT_ERROR,
         );
-        process.exit(ErrorCode.CLIENT_ERROR);
       }
 
       // Human-readable output
-      console.log(formatToolSchema(serverName, tool));
+      await writeStdoutLine(formatToolSchema(serverName, tool));
     } else {
       // Show server details
       const tools = await connection.listTools();
       const instructions = await connection.getInstructions();
 
       // Human-readable output
-      console.log(
+      await writeStdoutLine(
         formatServerDetails(
           serverName,
           serverConfig,
